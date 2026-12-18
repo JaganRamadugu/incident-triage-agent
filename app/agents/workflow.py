@@ -5,7 +5,8 @@ from app.agents.state import IncidentState
 from app.agents.nodes import (
     analyze_incident,
     extract_signals,
-    create_investigation_plan
+    create_investigation_plan,
+    gemini_reasoning_node
 )
 
 
@@ -25,12 +26,20 @@ def build_investigation_graph():
     )
 
     builder.add_node(
+        "gemini_reasoning",
+        gemini_reasoning_node
+    )
+
+    builder.add_node(
         "create_investigation_plan",
         create_investigation_plan
     )
 
-    # Define workflow
-    builder.add_edge(START, "analyze_incident")
+    # Define execution order
+    builder.add_edge(
+        START,
+        "analyze_incident"
+    )
 
     builder.add_edge(
         "analyze_incident",
@@ -39,6 +48,11 @@ def build_investigation_graph():
 
     builder.add_edge(
         "extract_signals",
+        "gemini_reasoning"
+    )
+
+    builder.add_edge(
+        "gemini_reasoning",
         "create_investigation_plan"
     )
 

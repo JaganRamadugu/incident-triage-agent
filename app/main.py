@@ -125,7 +125,8 @@ def investigate_incident(incident_id: str):
         "priority": "",
         "signals": [],
         "investigation_steps": [],
-        "analysis_summary": None
+        "analysis_summary": None,
+        "diagnosis": None
     }
 
     result = incident_graph.invoke(initial_state)
@@ -142,6 +143,7 @@ def investigate_incident(incident_id: str):
             "priority": result["priority"],
             "signals": result["signals"],
             "steps": result["investigation_steps"],
-            "summary": result["analysis_summary"]
+            "summary": result["analysis_summary"],
+            "ai_diagnosis": result["diagnosis"]
         }
     }

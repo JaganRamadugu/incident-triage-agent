@@ -1,3 +1,4 @@
+from app.services.llm import diagnose_incident
 def analyze_incident(state):
 
     incident = state["incident"]
@@ -103,4 +104,19 @@ def create_investigation_plan(state):
             f"Incident classified as {state['priority']}. "
             f"Detected signals: {', '.join(signals)}."
         )
+    }
+
+def gemini_reasoning_node(state):
+
+    incident = state["incident"]
+
+    signals = state["signals"]
+
+    diagnosis = diagnose_incident(
+        incident=incident,
+        signals=signals
+    )
+
+    return {
+        "diagnosis": diagnosis
     }

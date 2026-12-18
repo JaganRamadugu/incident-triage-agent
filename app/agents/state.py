@@ -14,3 +14,5 @@ class IncidentState(TypedDict):
     investigation_steps: list[str]
 
     analysis_summary: Optional[str]
+
+    diagnosis: Optional[dict]
