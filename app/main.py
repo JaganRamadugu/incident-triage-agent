@@ -1,13 +1,30 @@
-from fastapi import FastAPI
+from app.agents.workflow import incident_graph
+from fastapi import FastAPI, HTTPException
 from uuid import uuid4
 
 from app.schemas.incident import Incident
+from app.database import (
+    init_db,
+    save_incident,
+    get_incident,
+    list_incidents,
+    update_incident_status
+)
+
+from typing import Literal
+from pydantic import BaseModel
+
 
 app = FastAPI(
     title="Autonomous Incident Triage Agent",
     description="AI-powered production incident investigation",
-    version="0.1.0"
+    version="0.2.0"
 )
+
+
+@app.on_event("startup")
+def startup():
+    init_db()
 
 
 @app.get("/")
@@ -29,10 +46,102 @@ async def receive_incident(incident: Incident):
 
     incident_id = str(uuid4())
 
+    save_incident(incident_id, incident)
+
     return {
         "incident_id": incident_id,
         "status": "received",
         "service": incident.service,
         "error_type": incident.error_type,
-        "message": "Incident successfully received"
+        "message": "Incident successfully received and stored"
+    }
+
+
+@app.get("/incidents")
+def get_all_incidents():
+
+    return {
+        "incidents": list_incidents()
+    }
+
+
+@app.get("/incidents/{incident_id}")
+def get_incident_details(incident_id: str):
+
+    incident = get_incident(incident_id)
+
+    if not incident:
+        raise HTTPException(
+            status_code=404,
+            detail="Incident not found"
+        )
+
+    return incident
+
+
+class StatusUpdate(BaseModel):
+    status: Literal["received", "investigating", "resolved"]
+
+
+@app.patch("/incidents/{incident_id}/status")
+def change_incident_status(
+    incident_id: str,
+    update: StatusUpdate
+):
+
+    updated = update_incident_status(
+        incident_id,
+        update.status
+    )
+
+    if not updated:
+        raise HTTPException(
+            status_code=404,
+            detail="Incident not found"
+        )
+
+    return {
+        "incident_id": incident_id,
+        "status": update.status,
+        "message": "Incident status updated"
+    }
+
+# connectiong langGraph with server
+
+@app.post("/incidents/{incident_id}/investigate")
+def investigate_incident(incident_id: str):
+
+    incident = get_incident(incident_id)
+
+    if not incident:
+        raise HTTPException(
+            status_code=404,
+            detail="Incident not found"
+        )
+
+    initial_state = {
+        "incident_id": incident_id,
+        "incident": incident,
+        "priority": "",
+        "signals": [],
+        "investigation_steps": [],
+        "analysis_summary": None
+    }
+
+    result = incident_graph.invoke(initial_state)
+
+    update_incident_status(
+        incident_id,
+        "investigating"
+    )
+
+    return {
+        "incident_id": incident_id,
+        "status": "investigating",
+        "investigation": {
+            "priority": result["priority"],
+            "signals": result["signals"],
+            "steps": result["investigation_steps"],
+            "summary": result["analysis_summary"]
+        }
     }
