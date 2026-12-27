@@ -21,7 +21,6 @@ app = FastAPI(
     version="0.2.0"
 )
 
-
 @app.on_event("startup")
 def startup():
     init_db()
@@ -126,7 +125,9 @@ def investigate_incident(incident_id: str):
         "signals": [],
         "investigation_steps": [],
         "analysis_summary": None,
-        "diagnosis": None
+        "diagnosis": None,
+        "github_commits": [],
+        "github_error": None,
     }
 
     result = incident_graph.invoke(initial_state)
@@ -144,6 +145,8 @@ def investigate_incident(incident_id: str):
             "signals": result["signals"],
             "steps": result["investigation_steps"],
             "summary": result["analysis_summary"],
-            "ai_diagnosis": result["diagnosis"]
+            "ai_diagnosis": result["diagnosis"],
+            "github_evidence": result.get("github_commits", []),
+            "github_error": result.get("github_error"),
         }
     }

@@ -1,4 +1,50 @@
+from app.agents.state import IncidentState
 from app.services.llm import diagnose_incident
+from app.services.github import (
+    get_recent_commits,
+    get_commit_details,
+)
+
+def github_investigation_node(state: IncidentState):
+    """
+    Collect recent commits and their code changes.
+    """
+
+    incident = state["incident"]
+    repository = incident.get("repository")
+
+    if not repository:
+        return {
+            "github_commits": [],
+            "github_error": "No GitHub repository configured."
+        }
+
+    try:
+        recent_commits = get_recent_commits(
+            repository=repository,
+            limit=5
+        )
+
+        detailed_commits = []
+
+        for commit in recent_commits:
+            details = get_commit_details(
+                repository=repository,
+                sha=commit["sha"]
+            )
+            detailed_commits.append(details)
+
+        return {
+            "github_commits": detailed_commits,
+            "github_error": None
+        }
+
+    except Exception as error:
+        return {
+            "github_commits": [],
+            "github_error": str(error)
+        }
+
 def analyze_incident(state):
 
     incident = state["incident"]
@@ -106,17 +152,15 @@ def create_investigation_plan(state):
         )
     }
 
-def gemini_reasoning_node(state):
-
+def gemini_reasoning_node(state: IncidentState):
     incident = state["incident"]
-
     signals = state["signals"]
+    github_commits = state.get("github_commits", [])
 
     diagnosis = diagnose_incident(
         incident=incident,
-        signals=signals
+        signals=signals,
+        github_commits=github_commits
     )
 
-    return {
-        "diagnosis": diagnosis
-    }
+    return {"diagnosis": diagnosis}

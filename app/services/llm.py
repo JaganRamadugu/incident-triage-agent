@@ -1,5 +1,6 @@
 from langchain_google_genai import ChatGoogleGenerativeAI
 from dotenv import load_dotenv
+import json
 
 load_dotenv()
 
@@ -17,7 +18,11 @@ diagnosis_llm = llm.with_structured_output(
 )
 
 
-def diagnose_incident(incident, signals):
+def diagnose_incident(incident, signals, github_commits=None):
+    github_evidence = json.dumps(
+    github_commits or [],
+    indent=2
+    )
 
     prompt = f"""
     You are a production incident investigation assistant.
@@ -43,6 +48,20 @@ def diagnose_incident(incident, signals):
     - Multiple possible causes are acceptable.
     - If evidence is insufficient, explicitly say so.
     - Do not claim a root cause is confirmed without proof.
+
+        GITHUB COMMIT EVIDENCE:
+    {github_evidence}
+
+    GITHUB ANALYSIS INSTRUCTIONS:
+    - Examine commit messages and actual changed files.
+    - Compare code changes with the incident symptoms.
+    - Identify potentially related changes.
+    - Explain why a change may or may not be relevant.
+    - Do not assume a commit caused the incident merely because
+    it occurred earlier.
+    - If the available diffs do not explain the error,
+    explicitly state that.
+    - Treat commit history as evidence, not proof of causation.
     """
 
     result = diagnosis_llm.invoke(prompt)

@@ -16,3 +16,5 @@ class IncidentState(TypedDict):
     analysis_summary: Optional[str]
 
     diagnosis: Optional[dict]
+    github_commits: Optional[list[dict]]
+    github_error: Optional[str]
