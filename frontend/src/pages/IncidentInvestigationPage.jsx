@@ -5,7 +5,9 @@ import {
   ArrowLeft,
   Bot,
   CheckSquare,
+  Clock,
   GitBranch,
+  History,
   Info,
   Loader2,
   Play,
@@ -18,11 +20,11 @@ import { PriorityBadge, SeverityBadge, StatusBadge } from "../components/StatusB
 import {
   extractApiError,
   fetchIncidentById,
-  getCachedInvestigation,
+  fetchIncidentReports,
   investigateIncident,
   updateIncidentStatus,
 } from "../services/api";
-import { formatTimestamp } from "../utils/formatters";
+import { formatTimestamp, shortId } from "../utils/formatters";
 
 const TABS = [
   { id: "overview", label: "Overview" },
@@ -33,10 +35,12 @@ const TABS = [
 export default function IncidentInvestigationPage() {
   const { incidentId } = useParams();
   const [incident, setIncident] = useState(null);
-  const [investigation, setInvestigation] = useState(null);
-  const [investigationSource, setInvestigationSource] = useState(null); // "live" | "session"
+  const [reports, setReports] = useState([]);
+  const [selectedReportId, setSelectedReportId] = useState(null);
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [reportsError, setReportsError] = useState(null);
 
   const [investigating, setInvestigating] = useState(false);
   const [investigateError, setInvestigateError] = useState(null);
@@ -46,16 +50,22 @@ export default function IncidentInvestigationPage() {
 
   const [activeTab, setActiveTab] = useState("overview");
 
-  const loadIncident = useCallback(async () => {
+  const loadIncidentAndReports = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setReportsError(null);
     try {
       const data = await fetchIncidentById(incidentId);
       setIncident(data);
-      const cached = getCachedInvestigation(incidentId);
-      if (cached?.investigation) {
-        setInvestigation(cached.investigation);
-        setInvestigationSource("session");
+
+      try {
+        const history = await fetchIncidentReports(incidentId);
+        setReports(history);
+        setSelectedReportId(history.length > 0 ? history[0].report_id : null);
+      } catch (repErr) {
+        setReportsError(extractApiError(repErr, "Failed to load investigation history"));
+        setReports([]);
+        setSelectedReportId(null);
       }
     } catch (err) {
       setError(extractApiError(err, "Failed to load incident details"));
@@ -65,17 +75,23 @@ export default function IncidentInvestigationPage() {
   }, [incidentId]);
 
   useEffect(() => {
-    loadIncident();
-  }, [loadIncident]);
+    loadIncidentAndReports();
+  }, [loadIncidentAndReports]);
 
   const handleRunInvestigation = async () => {
     setInvestigating(true);
     setInvestigateError(null);
+    setReportsError(null);
     setStatusMessage(null);
     try {
       const data = await investigateIncident(incidentId);
-      setInvestigation(data?.investigation || null);
-      setInvestigationSource("live");
+      const history = await fetchIncidentReports(incidentId);
+      setReports(history);
+      if (data?.report_id) {
+        setSelectedReportId(data.report_id);
+      } else if (history.length > 0) {
+        setSelectedReportId(history[0].report_id);
+      }
       setIncident((prev) => (prev ? { ...prev, status: data?.status || "investigating" } : prev));
       setActiveTab("diagnosis");
     } catch (err) {
@@ -102,18 +118,23 @@ export default function IncidentInvestigationPage() {
   };
 
   if (loading) {
-    return <LoadingState label="Loading incident details..." />;
+    return <LoadingState label="Loading incident and investigation history..." />;
   }
 
   if (error) {
-    return <ErrorState message={error} onRetry={loadIncident} />;
+    return <ErrorState message={error} onRetry={loadIncidentAndReports} />;
   }
 
   if (!incident) {
     return <ErrorState message="Incident not found." />;
   }
 
-  const aiDiagnosis = investigation?.ai_diagnosis;
+  const activeReport =
+    reports.find((r) => r.report_id === selectedReportId) || reports[0] || null;
+  const isLatestSelected =
+    activeReport && reports.length > 0 && activeReport.report_id === reports[0].report_id;
+
+  const aiDiagnosis = activeReport?.ai_diagnosis;
   const rootCauses = Array.isArray(aiDiagnosis?.possible_root_causes)
     ? aiDiagnosis.possible_root_causes
     : [];
@@ -121,8 +142,8 @@ export default function IncidentInvestigationPage() {
     ? aiDiagnosis.recommended_checks
     : [];
   const supportingEvidence = Array.isArray(aiDiagnosis?.evidence) ? aiDiagnosis.evidence : [];
-  const signals = Array.isArray(investigation?.signals) ? investigation.signals : [];
-  const steps = Array.isArray(investigation?.steps) ? investigation.steps : [];
+  const signals = Array.isArray(activeReport?.signals) ? activeReport.signals : [];
+  const steps = Array.isArray(activeReport?.steps) ? activeReport.steps : [];
 
   return (
     <div className="space-y-6">
@@ -143,7 +164,7 @@ export default function IncidentInvestigationPage() {
             <div className="flex flex-wrap items-center gap-2">
               <SeverityBadge severity={incident.severity} />
               <StatusBadge status={incident.status} />
-              <PriorityBadge priority={investigation?.priority} />
+              <PriorityBadge priority={activeReport?.priority} />
               <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
                 {incident.environment}
               </span>
@@ -202,7 +223,7 @@ export default function IncidentInvestigationPage() {
               ) : (
                 <>
                   <Play className="h-3.5 w-3.5" />
-                  {investigation ? "Re-run Investigation" : "Start Investigation"}
+                  {reports.length > 0 ? "Re-run Investigation" : "Start Investigation"}
                 </>
               )}
             </button>
@@ -223,37 +244,87 @@ export default function IncidentInvestigationPage() {
         ) : null}
       </div>
 
+      {/* Investigation History Selector */}
+      {reportsError ? (
+        <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{reportsError}</span>
+        </div>
+      ) : null}
+
+      {reports.length > 0 ? (
+        <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100">
+              <History className="h-4 w-4 text-indigo-500" />
+              <span>Investigation History ({reports.length})</span>
+              {isLatestSelected ? (
+                <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                  Latest
+                </span>
+              ) : (
+                <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                  Historical
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <label htmlFor="report-select" className="text-xs text-slate-500 dark:text-slate-400">
+                Viewing report:
+              </label>
+              <select
+                id="report-select"
+                value={activeReport?.report_id || ""}
+                onChange={(e) => setSelectedReportId(e.target.value)}
+                className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              >
+                {reports.map((report, idx) => (
+                  <option key={report.report_id} value={report.report_id}>
+                    {idx === 0 ? "[Latest] " : ""}
+                    {formatTimestamp(report.created_at)} — {report.priority || "N/A"} (
+                    {shortId(report.report_id)})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {activeReport ? (
+            <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+              <span className="inline-flex items-center gap-1">
+                <Clock className="h-3 w-3" />
+                Saved: {formatTimestamp(activeReport.created_at)}
+              </span>
+              <span>
+                Report ID: <code className="font-mono">{activeReport.report_id}</code>
+              </span>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       {investigating ? (
         <div className="flex items-center gap-3 rounded-lg border border-indigo-200 bg-indigo-50/70 p-4 text-sm text-indigo-900 dark:border-indigo-900/60 dark:bg-indigo-950/30 dark:text-indigo-200">
-          <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
           <span>
-            Running LangGraph triage, GitHub commit inspection, and Gemini diagnosis...
+            Running LangGraph triage, time-aware GitHub commit correlation, and Gemini diagnosis...
           </span>
         </div>
       ) : null}
 
-      {!investigation && !investigating ? (
+      {!activeReport && !investigating ? (
         <div className="flex items-start gap-2.5 rounded-lg border border-slate-200 bg-white p-4 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-indigo-500" />
           <div>
             <p className="font-medium text-slate-900 dark:text-slate-100">
-              No investigation report loaded for this incident yet
+              No saved investigation reports for this incident yet
             </p>
             <p className="mt-0.5">
-              Click <strong>Start Investigation</strong> to run{" "}
-              <code>POST /incidents/{incident.incident_id}/investigate</code>. (Note: the backend
-              SQLite database currently stores incident status and metadata, not historical
-              investigation reports across browser reloads.)
+              Click <strong>Start Investigation</strong> to run the LangGraph workflow and persist
+              the report to SQLite.
             </p>
           </div>
-        </div>
-      ) : null}
-
-      {investigation && investigationSource === "session" ? (
-        <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-400">
-          <span>
-            Showing the investigation result cached from this browser session.
-          </span>
         </div>
       ) : null}
 
@@ -274,9 +345,9 @@ export default function IncidentInvestigationPage() {
                 }`}
               >
                 {tab.label}
-                {tab.id === "github" && investigation?.github_evidence?.length ? (
+                {tab.id === "github" && activeReport?.github_evidence?.length ? (
                   <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                    {investigation.github_evidence.length}
+                    {activeReport.github_evidence.length}
                   </span>
                 ) : null}
               </button>
@@ -310,15 +381,15 @@ export default function IncidentInvestigationPage() {
             )}
           </div>
 
-          {investigation ? (
+          {activeReport ? (
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
               <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Triage Summary &amp; Signals
                 </h3>
-                {investigation.summary ? (
+                {activeReport.summary ? (
                   <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
-                    {investigation.summary}
+                    {activeReport.summary}
                   </p>
                 ) : null}
                 <div className="mt-4 flex flex-wrap gap-2">
@@ -372,9 +443,9 @@ export default function IncidentInvestigationPage() {
                 <div>
                   <p className="font-semibold">AI-Generated Hypotheses (Unverified)</p>
                   <p className="mt-0.5">
-                    These possible root causes and confidence estimates are generated by the LLM
-                    from available incident data and commit diffs. Verify with logs, metrics, and
-                    the checks below before confirming a root cause.
+                    Possible root causes and confidence values are model estimates (not calibrated
+                    probabilities). Verify with logs, metrics, and the checks below before
+                    confirming a root cause.
                   </p>
                 </div>
               </div>
@@ -409,7 +480,7 @@ export default function IncidentInvestigationPage() {
                           {rc.cause}
                         </h4>
                         <span className="rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-300">
-                          Est. Confidence: {pct}%
+                          Model Est.: {pct}%
                         </span>
                       </div>
                       <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
@@ -467,8 +538,8 @@ export default function IncidentInvestigationPage() {
 
       {activeTab === "github" ? (
         <GitHubEvidencePanel
-          commits={investigation?.github_evidence || []}
-          githubError={investigation?.github_error}
+          commits={activeReport?.github_evidence || []}
+          githubError={activeReport?.github_error}
           repository={incident.repository}
         />
       ) : null}

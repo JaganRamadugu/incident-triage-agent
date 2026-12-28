@@ -1,7 +1,6 @@
 import axios from "axios";
 
 const API_URL_STORAGE_KEY = "incidentiq_api_base_url";
-const INVESTIGATION_CACHE_PREFIX = "incidentiq_investigation_";
 const DEFAULT_API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000";
 
@@ -85,10 +84,24 @@ export async function createIncident(payload) {
 
 export async function investigateIncident(incidentId) {
   const { data } = await apiClient.post(`/incidents/${incidentId}/investigate`);
-  if (data?.investigation) {
-    saveCachedInvestigation(incidentId, data.investigation);
-  }
   return data;
+}
+
+export async function fetchIncidentReports(incidentId) {
+  const { data } = await apiClient.get(`/incidents/${incidentId}/reports`);
+  return Array.isArray(data?.reports) ? data.reports : [];
+}
+
+export async function fetchLatestIncidentReport(incidentId) {
+  try {
+    const { data } = await apiClient.get(`/incidents/${incidentId}/reports/latest`);
+    return data;
+  } catch (error) {
+    if (axios.isAxiosError(error) && error.response?.status === 404) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 export async function updateIncidentStatus(incidentId, status) {
@@ -96,27 +109,4 @@ export async function updateIncidentStatus(incidentId, status) {
     status,
   });
   return data;
-}
-
-export function saveCachedInvestigation(incidentId, investigation) {
-  try {
-    sessionStorage.setItem(
-      `${INVESTIGATION_CACHE_PREFIX}${incidentId}`,
-      JSON.stringify({
-        cachedAt: new Date().toISOString(),
-        investigation,
-      })
-    );
-  } catch {
-    // Ignore storage errors
-  }
-}
-
-export function getCachedInvestigation(incidentId) {
-  try {
-    const raw = sessionStorage.getItem(`${INVESTIGATION_CACHE_PREFIX}${incidentId}`);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
 }

@@ -9,7 +9,10 @@ from app.database import (
     save_incident,
     get_incident,
     list_incidents,
-    update_incident_status
+    update_incident_status,
+    save_investigation_report,
+    list_investigation_reports,
+    get_latest_investigation_report,
 )
 
 from typing import Literal
@@ -144,7 +147,28 @@ def investigate_incident(incident_id: str):
         "github_error": None,
     }
 
-    result = incident_graph.invoke(initial_state)
+    try:
+        result = incident_graph.invoke(initial_state)
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Investigation failed: {error}"
+        )
+
+    investigation_payload = {
+        "priority": result["priority"],
+        "signals": result["signals"],
+        "steps": result["investigation_steps"],
+        "summary": result["analysis_summary"],
+        "ai_diagnosis": result["diagnosis"],
+        "github_evidence": result.get("github_commits", []),
+        "github_error": result.get("github_error"),
+    }
+
+    saved_report = save_investigation_report(
+        incident_id=incident_id,
+        report_data=investigation_payload,
+    )
 
     update_incident_status(
         incident_id,
@@ -153,14 +177,43 @@ def investigate_incident(incident_id: str):
 
     return {
         "incident_id": incident_id,
+        "report_id": saved_report["report_id"],
+        "created_at": saved_report["created_at"],
         "status": "investigating",
-        "investigation": {
-            "priority": result["priority"],
-            "signals": result["signals"],
-            "steps": result["investigation_steps"],
-            "summary": result["analysis_summary"],
-            "ai_diagnosis": result["diagnosis"],
-            "github_evidence": result.get("github_commits", []),
-            "github_error": result.get("github_error"),
-        }
+        "investigation": investigation_payload,
     }
+
+
+@app.get("/incidents/{incident_id}/reports")
+def get_incident_reports(incident_id: str):
+    incident = get_incident(incident_id)
+    if not incident:
+        raise HTTPException(
+            status_code=404,
+            detail="Incident not found"
+        )
+
+    reports = list_investigation_reports(incident_id)
+    return {
+        "incident_id": incident_id,
+        "reports": reports,
+    }
+
+
+@app.get("/incidents/{incident_id}/reports/latest")
+def get_latest_incident_report(incident_id: str):
+    incident = get_incident(incident_id)
+    if not incident:
+        raise HTTPException(
+            status_code=404,
+            detail="Incident not found"
+        )
+
+    report = get_latest_investigation_report(incident_id)
+    if not report:
+        raise HTTPException(
+            status_code=404,
+            detail="No investigation reports found for this incident"
+        )
+
+    return report

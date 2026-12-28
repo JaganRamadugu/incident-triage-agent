@@ -1,17 +1,24 @@
 from app.agents.state import IncidentState
 from app.services.llm import diagnose_incident
 from app.services.github import (
-    get_recent_commits,
+    correlate_and_rank_commits,
+    filter_commits_before_incident,
     get_commit_details,
+    get_recent_commits,
 )
+
 
 def github_investigation_node(state: IncidentState):
     """
-    Collect recent commits and their code changes.
+    Collect commits existing at or before the incident timestamp,
+    enrich changed-file metadata, and rank them with transparent heuristics.
+    Degrades gracefully if GitHub is unavailable or unconfigured.
     """
 
     incident = state["incident"]
     repository = incident.get("repository")
+    signals = state.get("signals") or []
+    incident_timestamp = incident.get("timestamp")
 
     if not repository:
         return {
@@ -22,20 +29,44 @@ def github_investigation_node(state: IncidentState):
     try:
         recent_commits = get_recent_commits(
             repository=repository,
-            limit=5
+            limit=5,
+            until=incident_timestamp,
+        )
+
+        # Enforce strict time-aware filtering locally as well
+        eligible_commits = filter_commits_before_incident(
+            commits=recent_commits,
+            incident_timestamp=incident_timestamp,
         )
 
         detailed_commits = []
 
-        for commit in recent_commits:
+        for commit in eligible_commits:
+            sha = commit.get("sha")
+            if not sha:
+                continue
             details = get_commit_details(
                 repository=repository,
-                sha=commit["sha"]
+                sha=sha
             )
+            if commit.get("url") and not details.get("url"):
+                details["url"] = commit["url"]
             detailed_commits.append(details)
 
+        # Re-verify after fetching commit details (preserves original dates)
+        detailed_commits = filter_commits_before_incident(
+            commits=detailed_commits,
+            incident_timestamp=incident_timestamp,
+        )
+
+        ranked_commits = correlate_and_rank_commits(
+            commits=detailed_commits,
+            incident=incident,
+            signals=signals,
+        )
+
         return {
-            "github_commits": detailed_commits,
+            "github_commits": ranked_commits,
             "github_error": None
         }
 
@@ -156,11 +187,13 @@ def gemini_reasoning_node(state: IncidentState):
     incident = state["incident"]
     signals = state["signals"]
     github_commits = state.get("github_commits", [])
+    github_error = state.get("github_error")
 
     diagnosis = diagnose_incident(
         incident=incident,
         signals=signals,
-        github_commits=github_commits
+        github_commits=github_commits,
+        github_error=github_error,
     )
 
     return {"diagnosis": diagnosis}

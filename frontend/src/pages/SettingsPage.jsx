@@ -184,8 +184,8 @@ export default function SettingsPage() {
         <div className="mt-4 flex items-start gap-2.5 rounded-md border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
           <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
           <p>
-            Outbound GitHub issue creation, Slack notifications, and server-side persistence of
-            investigation payloads are not implemented in the backend yet.
+            Outbound GitHub issue creation and Slack notifications are not implemented in the
+            backend yet. Investigation reports are persisted in SQLite.
           </p>
         </div>
       </section>
