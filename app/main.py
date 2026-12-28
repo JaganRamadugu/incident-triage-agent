@@ -4,6 +4,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from uuid import uuid4
 
 from app.schemas.incident import Incident
+from app.schemas.approval import ApprovalCreateRequest, ApprovalDecisionRequest
+from app.services.proposals import build_action_proposal, compute_payload_hash
 from app.database import (
     init_db,
     save_incident,
@@ -13,6 +15,11 @@ from app.database import (
     save_investigation_report,
     list_investigation_reports,
     get_latest_investigation_report,
+    get_investigation_report,
+    create_approval_request,
+    list_approval_requests,
+    get_approval_request,
+    decide_approval_request,
 )
 
 from typing import Literal
@@ -217,3 +224,119 @@ def get_latest_incident_report(incident_id: str):
         )
 
     return report
+
+
+# ---------------------------------------------------------------------------
+# Human-in-the-Loop (HITL) Approval Endpoints
+# ---------------------------------------------------------------------------
+
+@app.post("/incidents/{incident_id}/approvals", status_code=201)
+def create_incident_approval(
+    incident_id: str,
+    request: ApprovalCreateRequest,
+):
+    incident = get_incident(incident_id)
+    if not incident:
+        raise HTTPException(
+            status_code=404,
+            detail="Incident not found"
+        )
+
+    report = get_investigation_report(request.report_id)
+    if not report:
+        raise HTTPException(
+            status_code=404,
+            detail="Investigation report not found"
+        )
+
+    if report["incident_id"] != incident_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Investigation report does not belong to the specified incident"
+        )
+
+    proposed_payload = build_action_proposal(
+        action_type=request.action_type,
+        incident=incident,
+        report=report,
+    )
+    payload_hash = compute_payload_hash(proposed_payload)
+
+    approval = create_approval_request(
+        incident_id=incident_id,
+        report_id=request.report_id,
+        action_type=request.action_type,
+        proposed_payload=proposed_payload,
+        payload_hash=payload_hash,
+    )
+
+    return approval
+
+
+@app.get("/incidents/{incident_id}/approvals")
+def get_incident_approvals(incident_id: str):
+    incident = get_incident(incident_id)
+    if not incident:
+        raise HTTPException(
+            status_code=404,
+            detail="Incident not found"
+        )
+
+    return {
+        "incident_id": incident_id,
+        "approvals": list_approval_requests(incident_id),
+    }
+
+
+@app.get("/approvals/{approval_id}")
+def get_single_approval(approval_id: str):
+    approval = get_approval_request(approval_id)
+    if not approval:
+        raise HTTPException(
+            status_code=404,
+            detail="Approval request not found"
+        )
+
+    return approval
+
+
+@app.patch("/approvals/{approval_id}/decision")
+def submit_approval_decision(
+    approval_id: str,
+    body: ApprovalDecisionRequest,
+):
+    existing = get_approval_request(approval_id)
+    if not existing:
+        raise HTTPException(
+            status_code=404,
+            detail="Approval request not found"
+        )
+
+    if (
+        body.expected_payload_hash is not None
+        and body.expected_payload_hash != existing["payload_hash"]
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Proposal payload hash mismatch — cannot decide on a modified proposal"
+        )
+
+    if existing["status"] != "pending":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Approval request has already been reviewed (status: {existing['status']})"
+        )
+
+    updated = decide_approval_request(
+        approval_id=approval_id,
+        decision=body.decision,
+        reviewer_comment=body.reviewer_comment,
+    )
+
+    if not updated:
+        raise HTTPException(
+            status_code=409,
+            detail="Approval request is no longer pending"
+        )
+
+    return updated

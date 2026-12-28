@@ -110,3 +110,23 @@ export async function updateIncidentStatus(incidentId, status) {
   });
   return data;
 }
+
+export async function createApprovalRequest(incidentId, payload) {
+  const { data } = await apiClient.post(`/incidents/${incidentId}/approvals`, payload);
+  return data;
+}
+
+export async function fetchIncidentApprovals(incidentId) {
+  const { data } = await apiClient.get(`/incidents/${incidentId}/approvals`);
+  return Array.isArray(data?.approvals) ? data.approvals : [];
+}
+
+export async function fetchApprovalById(approvalId) {
+  const { data } = await apiClient.get(`/approvals/${approvalId}`);
+  return data;
+}
+
+export async function decideApprovalRequest(approvalId, payload) {
+  const { data } = await apiClient.patch(`/approvals/${approvalId}/decision`, payload);
+  return data;
+}

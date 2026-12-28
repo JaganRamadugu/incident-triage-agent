@@ -18,7 +18,10 @@ import GitHubEvidencePanel from "../components/GitHubEvidencePanel";
 import { ErrorState, LoadingState } from "../components/StateNotice";
 import { PriorityBadge, SeverityBadge, StatusBadge } from "../components/StatusBadge";
 import {
+  createApprovalRequest,
+  decideApprovalRequest,
   extractApiError,
+  fetchIncidentApprovals,
   fetchIncidentById,
   fetchIncidentReports,
   investigateIncident,
@@ -30,6 +33,7 @@ const TABS = [
   { id: "overview", label: "Overview" },
   { id: "diagnosis", label: "AI Diagnosis" },
   { id: "github", label: "GitHub Evidence" },
+  { id: "approvals", label: "Approvals" },
 ];
 
 export default function IncidentInvestigationPage() {
@@ -37,6 +41,10 @@ export default function IncidentInvestigationPage() {
   const [incident, setIncident] = useState(null);
   const [reports, setReports] = useState([]);
   const [selectedReportId, setSelectedReportId] = useState(null);
+  const [approvals, setApprovals] = useState([]);
+  const [creatingAction, setCreatingAction] = useState(null);
+  const [decidingId, setDecidingId] = useState(null);
+  const [approvalError, setApprovalError] = useState(null);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -66,6 +74,14 @@ export default function IncidentInvestigationPage() {
         setReportsError(extractApiError(repErr, "Failed to load investigation history"));
         setReports([]);
         setSelectedReportId(null);
+      }
+
+      try {
+        const approvalList = await fetchIncidentApprovals(incidentId);
+        setApprovals(approvalList);
+      } catch (appErr) {
+        setApprovalError(extractApiError(appErr, "Failed to load approval requests"));
+        setApprovals([]);
       }
     } catch (err) {
       setError(extractApiError(err, "Failed to load incident details"));
@@ -114,6 +130,43 @@ export default function IncidentInvestigationPage() {
       setInvestigateError(extractApiError(err, "Failed to update status"));
     } finally {
       setUpdatingStatus(false);
+    }
+  };
+
+  const handleCreateProposal = async (actionType) => {
+    if (!activeReport) return;
+    setCreatingAction(actionType);
+    setApprovalError(null);
+    try {
+      await createApprovalRequest(incidentId, {
+        report_id: activeReport.report_id,
+        action_type: actionType,
+      });
+      const updated = await fetchIncidentApprovals(incidentId);
+      setApprovals(updated);
+      setActiveTab("approvals");
+    } catch (err) {
+      setApprovalError(extractApiError(err, "Failed to create action proposal"));
+    } finally {
+      setCreatingAction(null);
+    }
+  };
+
+  const handleApprovalDecision = async (approval, decision, reviewerComment) => {
+    setDecidingId(approval.approval_id);
+    setApprovalError(null);
+    try {
+      await decideApprovalRequest(approval.approval_id, {
+        decision,
+        reviewer_comment: reviewerComment,
+        expected_payload_hash: approval.payload_hash,
+      });
+      const updated = await fetchIncidentApprovals(incidentId);
+      setApprovals(updated);
+    } catch (err) {
+      setApprovalError(extractApiError(err, "Failed to submit decision"));
+    } finally {
+      setDecidingId(null);
     }
   };
 
@@ -350,6 +403,13 @@ export default function IncidentInvestigationPage() {
                     {activeReport.github_evidence.length}
                   </span>
                 ) : null}
+                {tab.id === "approvals" && approvals.length > 0 ? (
+                  <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
+                    {approvals.filter((a) => a.status === "pending").length > 0
+                      ? `${approvals.filter((a) => a.status === "pending").length} pending`
+                      : approvals.length}
+                  </span>
+                ) : null}
               </button>
             );
           })}
@@ -426,7 +486,15 @@ export default function IncidentInvestigationPage() {
             </div>
           ) : null}
 
-          <ApprovalReadinessCard />
+          <ApprovalReadinessCard
+            activeReport={activeReport}
+            approvals={approvals}
+            creatingAction={creatingAction}
+            decidingId={decidingId}
+            approvalError={approvalError}
+            onCreateProposal={handleCreateProposal}
+            onDecision={handleApprovalDecision}
+          />
         </div>
       ) : null}
 
@@ -541,6 +609,18 @@ export default function IncidentInvestigationPage() {
           commits={activeReport?.github_evidence || []}
           githubError={activeReport?.github_error}
           repository={incident.repository}
+        />
+      ) : null}
+
+      {activeTab === "approvals" ? (
+        <ApprovalReadinessCard
+          activeReport={activeReport}
+          approvals={approvals}
+          creatingAction={creatingAction}
+          decidingId={decidingId}
+          approvalError={approvalError}
+          onCreateProposal={handleCreateProposal}
+          onDecision={handleApprovalDecision}
         />
       ) : null}
     </div>

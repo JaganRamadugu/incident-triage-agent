@@ -266,3 +266,173 @@ def get_latest_investigation_report(incident_id: str) -> dict | None:
         ).fetchone()
 
     return _deserialize_report_row(row) if row else None
+
+
+def get_investigation_report(report_id: str) -> dict | None:
+    with get_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT * FROM investigation_reports
+            WHERE report_id = ?
+            """,
+            (report_id,),
+        ).fetchone()
+
+    return _deserialize_report_row(row) if row else None
+
+
+def _deserialize_approval_row(row) -> dict:
+    data = dict(row)
+    return {
+        "approval_id": data["approval_id"],
+        "incident_id": data["incident_id"],
+        "report_id": data["report_id"],
+        "action_type": data["action_type"],
+        "proposed_payload": json.loads(data["proposed_payload"]) if data["proposed_payload"] else {},
+        "payload_hash": data["payload_hash"],
+        "status": data["status"],
+        "requested_at": data["requested_at"],
+        "reviewed_at": data["reviewed_at"],
+        "reviewer_comment": data["reviewer_comment"],
+        "execution_status": data["execution_status"],
+        "execution_result": data["execution_result"],
+    }
+
+
+def create_approval_request(
+    incident_id: str,
+    report_id: str,
+    action_type: str,
+    proposed_payload: dict,
+    payload_hash: str,
+) -> dict:
+    approval_id = str(uuid4())
+    requested_at = datetime.now(timezone.utc).isoformat()
+    execution_status = "not_executed"
+    execution_result = "Awaiting human review — no external action executed."
+
+    with get_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO approval_requests (
+                approval_id,
+                incident_id,
+                report_id,
+                action_type,
+                proposed_payload,
+                payload_hash,
+                status,
+                requested_at,
+                reviewed_at,
+                reviewer_comment,
+                execution_status,
+                execution_result
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                approval_id,
+                incident_id,
+                report_id,
+                action_type,
+                json.dumps(proposed_payload),
+                payload_hash,
+                "pending",
+                requested_at,
+                None,
+                None,
+                execution_status,
+                execution_result,
+            ),
+        )
+        conn.commit()
+
+    return {
+        "approval_id": approval_id,
+        "incident_id": incident_id,
+        "report_id": report_id,
+        "action_type": action_type,
+        "proposed_payload": proposed_payload,
+        "payload_hash": payload_hash,
+        "status": "pending",
+        "requested_at": requested_at,
+        "reviewed_at": None,
+        "reviewer_comment": None,
+        "execution_status": execution_status,
+        "execution_result": execution_result,
+    }
+
+
+def list_approval_requests(incident_id: str) -> list[dict]:
+    with get_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM approval_requests
+            WHERE incident_id = ?
+            ORDER BY requested_at DESC, rowid DESC
+            """,
+            (incident_id,),
+        ).fetchall()
+
+    return [_deserialize_approval_row(row) for row in rows]
+
+
+def get_approval_request(approval_id: str) -> dict | None:
+    with get_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT * FROM approval_requests
+            WHERE approval_id = ?
+            """,
+            (approval_id,),
+        ).fetchone()
+
+    return _deserialize_approval_row(row) if row else None
+
+
+def decide_approval_request(
+    approval_id: str,
+    decision: str,
+    reviewer_comment: str | None = None,
+) -> dict | None:
+    """
+    Atomically transition a pending approval request to 'approved' or 'rejected'.
+    Never executes external actions. Returns None if not pending or not found.
+    """
+    reviewed_at = datetime.now(timezone.utc).isoformat()
+    if decision == "approve":
+        new_status = "approved"
+        execution_status = "awaiting_integration"
+        execution_result = "Approved — awaiting integration (external execution not implemented yet)."
+    elif decision == "reject":
+        new_status = "rejected"
+        execution_status = "not_executed"
+        execution_result = "Rejected by reviewer — external execution blocked."
+    else:
+        raise ValueError(f"Invalid decision: {decision}")
+
+    with get_connection() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE approval_requests
+            SET status = ?,
+                reviewed_at = ?,
+                reviewer_comment = ?,
+                execution_status = ?,
+                execution_result = ?
+            WHERE approval_id = ? AND status = 'pending'
+            """,
+            (
+                new_status,
+                reviewed_at,
+                reviewer_comment,
+                execution_status,
+                execution_result,
+                approval_id,
+            ),
+        )
+        conn.commit()
+        if cursor.rowcount == 0:
+            return None
+
+    return get_approval_request(approval_id)
